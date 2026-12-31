@@ -14,7 +14,8 @@ const source = readFileSync(`${__dirname}/../js/main.js`, 'utf8')
 const context = {
 	Date: class extends Date { static now() { return now * 1000 } },
 	Intl,
-	window: {},
+	URL,
+	window: {location: {href: 'https://board.example.test/apps/board/'}},
 	document: {getElementById: () => ({})},
 }
 // Expose the private app without booting its network/DOM event handlers.
@@ -22,6 +23,32 @@ vm.runInNewContext(source.replace('new BoardApp(root).start()',
 	'globalThis.app = {viewOf, BoardApp}'), context)
 const {viewOf, BoardApp} = context.app
 const note = {isApproved: true, eventStart: now + 100, eventEnd: now + 200}
+
+test('board follows offsets, keeps URL parameters and deduplicates moving notes', async () => {
+	const urls = []
+	const notes = await BoardApp.prototype.loadPages.call({
+		apiUrl: '/api/notes?existing=1',
+		request: async (url) => {
+			urls.push(url)
+			return urls.length === 1
+				? {notes: [{id: 2}], nextOffset: 1}
+				: {notes: [{id: 2}, {id: 1}], nextOffset: null}
+		},
+	})
+	assert.deepEqual(Array.from(notes, (item) => item.id), [2, 1])
+	assert.deepEqual(urls, [0, 1].map((n) => `https://board.example.test/api/notes?existing=1&offset=${n}`))
+})
+
+test('approval submits the revision that was displayed', async () => {
+	let sent
+	await BoardApp.prototype.approveNote.call({
+		apiUrl: '/api/notes',
+		request: async (url, options) => { sent = [url, options.method, JSON.parse(options.body)] },
+		refreshNotes: async () => {},
+		showToast: () => {},
+	}, {id: 3, revision: 7})
+	assert.deepEqual(sent, ['/api/notes/3/approve', 'POST', {revision: 7}])
+})
 
 function element() {
 	return {children: [], append(...children) { this.children.push(...children) }}

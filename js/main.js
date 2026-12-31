@@ -351,8 +351,7 @@
 			this.elements.empty.hidden = true
 
 			try {
-				const data = await this.request(this.apiUrl)
-				this.notes = Array.isArray(data.notes) ? data.notes : []
+				this.notes = await this.loadPages()
 				this.updateCategoryOptions()
 				this.render()
 			} catch (error) {
@@ -988,7 +987,11 @@
 
 		async approveNote(note, closeViewer = false) {
 			try {
-				await this.request(`${this.apiUrl}/${note.id}/approve`, {method: 'POST'})
+				await this.request(`${this.apiUrl}/${note.id}/approve`, {
+					method: 'POST',
+					headers: {'Content-Type': 'application/json'},
+					body: JSON.stringify({revision: note.revision}),
+				})
 				await this.refreshNotes()
 				if (closeViewer) {
 					this.closeViewer()
@@ -1019,9 +1022,27 @@
 			}
 		}
 
+		async loadPages() {
+			const notes = new Map()
+			let offset = 0
+			while (true) {
+				const url = new URL(this.apiUrl, window.location.href)
+				url.searchParams.set('offset', offset)
+				const data = await this.request(url.href)
+				for (const note of data.notes || []) {
+					if (!notes.has(note.id)) {
+						notes.set(note.id, note)
+					}
+				}
+				if (!Number.isInteger(data.nextOffset) || data.nextOffset <= offset) {
+					return [...notes.values()]
+				}
+				offset = data.nextOffset
+			}
+		}
+
 		async refreshNotes(render = true) {
-			const data = await this.request(this.apiUrl)
-			this.notes = Array.isArray(data.notes) ? data.notes : []
+			this.notes = await this.loadPages()
 			this.updateCategoryOptions()
 			if (render) {
 				this.render()

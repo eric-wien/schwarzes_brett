@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.0 - 2026-12-31
+
+### Security and compatibility
+
+- Manual upgrades: reload PHP workers after `occ upgrade` before leaving maintenance mode to prevent stale OPcache errors.
+- Require the reviewed `revision` when approving notes. Image changes also require reapproval when moderation is enabled.
+- Paginate the board API (`nextOffset`), rate-limit writes and cap notes and images per author. Existing content is retained on upgrade.
+- Validate and re-encode new images as bounded, single-frame rasters without metadata. Disable image caching.
+- Account deletion now permanently removes that user's notes (including published notes), images and moderator assignment. Back up data before upgrading.
+
 ## 1.7.1 - 2026-09-25
 
 ### Fixed

@@ -38,6 +38,10 @@ settings() {
 		--header 'Content-Type: application/json' --request PUT --data "$1" "${SETTINGS_API}"
 }
 
+revision() {
+	"$1" --fail-with-body "${API}" | jq -er --argjson id "${note_id}" '.notes[] | select(.id == $id) | .revision'
+}
+
 original_settings="$(admin_request --fail-with-body "${SETTINGS_API}" | jq -c '{enabled,moderators}')"
 note_id=''
 pixel_file=''
@@ -65,7 +69,7 @@ image_url="${APP}/notes/${note_id}/image"
 # archiving. Moderators must not gain more access than ordinary non-authors.
 for state in pending approved archived; do
 	if test "${state}" = approved; then
-		admin_request --fail-with-body --output /dev/null --request POST "${API}/${note_id}/approve"
+		admin_request --fail-with-body --output /dev/null --data "revision=$(revision admin_request)" "${API}/${note_id}/approve"
 	elif test "${state}" = archived; then
 		author_request --fail-with-body --output /dev/null --request POST "${API}/${note_id}/archive"
 	fi
@@ -108,7 +112,7 @@ author_request --fail-with-body --output /dev/null --header 'Content-Type: appli
 	"${API}/${note_id}"
 jq -e --argjson id "${note_id}" '.notes | any(.id == $id and .canApprove == true)' \
 	<<<"$(other_request --fail-with-body "${API}")" >/dev/null
-other_request --fail-with-body --output /dev/null --request POST "${API}/${note_id}/approve"
+other_request --fail-with-body --output /dev/null --data "revision=$(revision other_request)" "${API}/${note_id}/approve"
 settings '{"enabled":true,"moderators":[]}'
 for suffix in '' '?limit=100'; do
 	jq -e --argjson id "${note_id}" '.notes | any(.id == $id)' \

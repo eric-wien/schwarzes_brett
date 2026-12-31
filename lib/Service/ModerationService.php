@@ -47,6 +47,17 @@ final class ModerationService {
 		));
 	}
 
+	public function removeModerator(string $userId): void {
+		$ids = $this->getModeratorIds();
+		if (in_array($userId, $ids, true)) {
+			$this->config->setAppValue(
+				Application::APP_ID,
+				self::MODERATORS_KEY,
+				json_encode(array_values(array_diff($ids, [$userId])), JSON_THROW_ON_ERROR),
+			);
+		}
+	}
+
 	public function isAdmin(string $userId): bool {
 		return $this->groupManager->isAdmin($userId);
 	}

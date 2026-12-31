@@ -139,8 +139,7 @@ test "$(
 )" = "404"
 jq -e '.note.isDraft == true and .note.isArchived == false' \
 	<<<"$(admin_request --fail-with-body --request POST "${API}/${draft_id}/unarchive")" >/dev/null
-rm -f "${pixel_file}"
-pixel_file=''
+# Keep the fixture for the image reapproval checks below.
 
 test "$(
 	admin_request \
@@ -181,15 +180,41 @@ test "$(
 		"${API}/${pending_id}/approve"
 )" = "403"
 
-approved="$(
-	moderator_request \
-		--fail-with-body \
-		--request POST \
-		"${API}/${pending_id}/approve"
-)"
+revision() {
+	moderator_request --fail-with-body "${API}" | jq -er --argjson id "${pending_id}" '.notes[] | select(.id == $id) | .revision'
+}
+approve_current() {
+	moderator_request --fail-with-body --data "revision=$(revision)" "${API}/${pending_id}/approve"
+}
+# Rejected image data must not change the stored revision.
+old=$(revision)
+test "$(head -c 30 "$pixel_file" | author_request -o /dev/null -w '%{http_code}' -F 'image=@-;type=image/png' "${API}/${pending_id}/image")" = 422
+test "$(revision)" = "$old"
+# An authorized moderator must review the new text, even within the same second.
+author_request --fail-with-body -o /dev/null -X PUT -H 'Content-Type: application/json' \
+	-d '{"title":"Revised submission"}' "${API}/${pending_id}"
+test "$(moderator_request -o /dev/null -w '%{http_code}' --data "revision=$old" "${API}/${pending_id}/approve")" = 409
+# A missing revision must fail even for an authorized moderator.
+test "$(moderator_request -o /dev/null -w '%{http_code}' -X POST "${API}/${pending_id}/approve")" = 409
+approved="$(approve_current)"
 jq -e '.note.isApproved == true and .note.canApprove == false' <<<"${approved}" >/dev/null
 jq -e --argjson id "${pending_id}" '.notes | any(.id == $id)' \
 	<<<"$(author_request --fail-with-body "${API}?limit=100")" >/dev/null
+
+# Every image change is a new revision, even within the same second.
+for operation in add replace remove; do
+	old=$(revision)
+	if test "$operation" = remove; then
+		author_request --fail-with-body -o /dev/null -X DELETE "${API}/${pending_id}/image"
+	else
+		author_request --fail-with-body -o /dev/null -F "image=@${pixel_file}" "${API}/${pending_id}/image"
+		author_request --fail-with-body -D - -o /dev/null "${APP}/notes/${pending_id}/image" | grep -i 'cache-control:.*no-store' >/dev/null
+	fi
+	test "$(revision)" -gt "$old"
+	test "$(moderator_request -o /dev/null -w '%{http_code}' --data "revision=$old" "${API}/${pending_id}/approve")" = 409
+	author_request --fail-with-body "${API}?limit=100" | jq -e --argjson id "$pending_id" '.notes | any(.id == $id) | not' >/dev/null
+	approve_current | jq -e '.note.isApproved' >/dev/null
+done
 
 # Moderators can archive notes they did not create. The note remains available
 # in the full listing but disappears from the Dashboard listing.

@@ -62,11 +62,50 @@ final class ImageService {
 			throw new ValidationException($this->l10n->t('The uploaded image could not be read.'), 'image');
 		}
 
+		$content = $this->normalize($content, $mime);
 		$name = bin2hex(random_bytes(20));
 		$file = $this->getFolder()->newFile($name);
 		$file->putContent($content);
 
 		return ['name' => $name, 'mime' => $mime];
+	}
+
+	/** Decode only bounded rasters and store a single frame without embedded metadata. */
+	private function normalize(string $content, string $mime): string {
+		$invalid = new ValidationException($this->l10n->t('Invalid or unsupported image.'), 'image');
+		$info = @getimagesizefromstring($content);
+		if (!$info || $info['mime'] !== $mime || $info[0] < 1 || $info[1] < 1
+			|| $info[0] > 8192 || $info[1] > 8192 || $info[0] * $info[1] > 16_000_000) {
+			throw $invalid;
+		}
+		$image = @imagecreatefromstring($content);
+		if (!$image || imagesx($image) !== $info[0] || imagesy($image) !== $info[1]) {
+			throw $invalid;
+		}
+		imagesavealpha($image, true);
+		$stream = fopen('php://temp', 'w+b');
+		if (!$stream) {
+			throw $invalid;
+		}
+		try {
+			$ok = match ($mime) {
+				'image/png' => imagepng($image, $stream),
+				'image/jpeg' => imagejpeg($image, $stream, 90),
+				'image/gif' => imagegif($image, $stream),
+				'image/webp' => function_exists('imagewebp') && imagewebp($image, $stream, 90),
+				default => false,
+			};
+			if (!$ok || !rewind($stream)) {
+				throw $invalid;
+			}
+			$result = stream_get_contents($stream, self::MAX_SIZE + 1);
+			if ($result === false || $result === '' || strlen($result) > self::MAX_SIZE) {
+				throw $invalid;
+			}
+			return $result;
+		} finally {
+			fclose($stream);
+		}
 	}
 
 	/**

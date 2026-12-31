@@ -13,6 +13,8 @@ use JsonSerializable;
 use OCP\AppFramework\Db\Entity;
 
 /**
+ * @method int getRevision()
+ * @method void setRevision(int $revision)
  * @method string getUserId()
  * @method void setUserId(string $userId)
  * @method string getTitle()
@@ -53,6 +55,7 @@ use OCP\AppFramework\Db\Entity;
  * @method void setUpdatedAt(int $updatedAt)
  */
 final class Note extends Entity implements JsonSerializable {
+	protected int $revision = 1;
 	protected string $userId = '';
 	protected string $title = '';
 	protected ?string $content = null;
@@ -75,6 +78,7 @@ final class Note extends Entity implements JsonSerializable {
 
 	public function __construct() {
 		$this->addType('id', 'integer');
+		$this->addType('revision', 'integer');
 		$this->addType('eventStart', 'integer');
 		$this->addType('eventEnd', 'integer');
 		$this->addType('publishAt', 'integer');
@@ -98,6 +102,7 @@ final class Note extends Entity implements JsonSerializable {
 
 		return [
 			'id' => $this->getId(),
+			'revision' => $this->revision,
 			'userId' => $this->userId,
 			'title' => $this->title,
 			'content' => $this->content ?? '',

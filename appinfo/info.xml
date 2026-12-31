@@ -16,7 +16,7 @@ Ein gemeinsames schwarzes Brett, auf dem alle Notizen mit Kategorien, Terminen,
 Orten, Bildern und Links veröffentlichen können. Die fünf neuesten Notizen sind
 außerdem als Widget für das Nextcloud-Dashboard verfügbar.
 	]]></description>
-	<version>1.7.1</version>
+	<version>1.8.0</version>
 	<licence>AGPL-3.0-or-later</licence>
 	<author>Schwarzes Brett contributors</author>
 	<namespace>SchwarzesBrett</namespace>
@@ -35,6 +35,7 @@ außerdem als Widget für das Nextcloud-Dashboard verfügbar.
 		<database>pgsql</database>
 		<database>sqlite</database>
 		<lib>fileinfo</lib>
+		<lib>gd</lib>
 		<nextcloud min-version="32" max-version="34"/>
 	</dependencies>
 	<settings>

@@ -208,9 +208,43 @@ categories of 40 characters each.
 External URLs are restricted to HTTP and HTTPS. SVG uploads are intentionally
 not accepted because active SVG content is difficult to serve safely.
 
-`GET /api/notes` returns every note the requesting user may see. Passing
+Starting with 1.8.0, `GET /api/notes` returns up to 100 visible notes. Pass
+`?offset=<nextOffset>` until `nextOffset` is null. The board does this automatically.
+For `POST /api/notes/{id}/approve`, send the reviewed note's integer `revision`.
+A missing or stale revision returns 409; reload and review before approving again.
+Changing or removing an image also requires renewed approval. Passing
 `?limit=n` returns only the `n` newest approved board notes instead; the
 Dashboard widget uses `?limit=5`.
+
+### Upgrade and retention
+
+Back up the database and app data before upgrading. Existing notes and images
+are retained. For manual deployments, enable maintenance mode before replacing
+files, run `occ upgrade`, then reload the web PHP workers on every node **before**
+disabling maintenance mode. Otherwise OPcache may temporarily run old PHP code
+against the new `revision` column and return HTTP 500. Restarting only CLI PHP
+does not clear the web server's cache.
+
+**Deleting a Nextcloud account while the app is enabled permanently
+removes all its notes, including published notices, images and moderator rights.**
+This is not a retroactive purge of accounts deleted before installation.
+
+New images require PHP GD support for the selected format. The app decodes and
+re-encodes a single frame, strips metadata, and limits dimensions to 8192 per
+side and 16 megapixels total. Both input and output must fit in 5 MiB. Animation
+is not preserved. Existing images are not re-encoded.
+
+Each author can own 1,000 notes and 100 images by default (at most 500 MiB
+of image payload). Drafts and archives count. Above-limit content remains
+accessible; remove items or raise the limits to add more. Set nonnegative
+integer limits with `occ`, for example:
+
+```sh
+php occ config:app:set schwarzes_brett max_notes_per_user --value=1000
+php occ config:app:set schwarzes_brett max_images_per_user --value=100
+```
+
+Per-user request limits per minute are 30 creations, 60 edits and 20 uploads.
 
 ## License
 

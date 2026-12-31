@@ -10,15 +10,18 @@ declare(strict_types=1);
 namespace OCA\SchwarzesBrett\Controller;
 
 use OCA\SchwarzesBrett\Db\Note;
+use OCA\SchwarzesBrett\Db\NoteMapper;
 use OCA\SchwarzesBrett\Service\ImageService;
 use OCA\SchwarzesBrett\Service\ModerationService;
 use OCA\SchwarzesBrett\Service\NoteNotFoundException;
 use OCA\SchwarzesBrett\Service\NoteService;
 use OCA\SchwarzesBrett\Service\PermissionException;
+use OCA\SchwarzesBrett\Service\RevisionConflict;
 use OCA\SchwarzesBrett\Service\ValidationException;
 use OCP\App\IAppManager;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\Attribute\UserRateLimit;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IGroupManager;
 use OCP\IRequest;
@@ -44,11 +47,13 @@ final class NoteController extends Controller {
 	}
 
 	#[NoAdminRequired]
-	public function approve(int $id): JSONResponse {
+	public function approve(int $id, ?int $revision = null): JSONResponse {
 		try {
-			$note = $this->noteService->approve($id, $this->userId);
+			$note = $this->noteService->approve($id, $this->userId, $revision);
 
 			return new JSONResponse(['note' => $this->serialize($note)]);
+		} catch (RevisionConflict) {
+			return $this->conflict();
 		} catch (ValidationException $exception) {
 			return $this->error($exception->getMessage(), 422, $exception->getField());
 		} catch (NoteNotFoundException $exception) {
@@ -64,6 +69,8 @@ final class NoteController extends Controller {
 			$note = $this->noteService->archive($id, $this->userId);
 
 			return new JSONResponse(['note' => $this->serialize($note)]);
+		} catch (RevisionConflict) {
+			return $this->conflict();
 		} catch (NoteNotFoundException $exception) {
 			return $this->error($exception->getMessage(), 404);
 		} catch (PermissionException $exception) {
@@ -77,6 +84,8 @@ final class NoteController extends Controller {
 			$note = $this->noteService->unarchive($id, $this->userId);
 
 			return new JSONResponse(['note' => $this->serialize($note)]);
+		} catch (RevisionConflict) {
+			return $this->conflict();
 		} catch (NoteNotFoundException $exception) {
 			return $this->error($exception->getMessage(), 404);
 		} catch (PermissionException $exception) {
@@ -85,24 +94,30 @@ final class NoteController extends Controller {
 	}
 
 	/**
-	 * @param int|null $limit Return only the newest notes; omit for the full board.
+	 * @param int|null $limit Return only the newest notes; omit to page through all visible notes.
 	 */
 	#[NoAdminRequired]
-	public function index(?int $limit = null): JSONResponse {
-		$notes = array_map(
-			fn (Note $note): array => $this->serialize($note),
-			$limit !== null && $limit > 0
-				? $this->noteService->findLatest(min($limit, 100))
-				: $this->noteService->findAll($this->userId),
-		);
-
-		return new JSONResponse(['notes' => $notes]);
+	public function index(?int $limit = null, int $offset = 0): JSONResponse {
+		$offset = max(0, $offset);
+		$notes = $limit !== null && $limit > 0
+			? $this->noteService->findLatest(min($limit, 100))
+			: $this->noteService->findAll($this->userId, $offset);
+		$next = null;
+		if (count($notes) > NoteMapper::PAGE_SIZE) {
+			array_pop($notes);
+			$next = $offset + NoteMapper::PAGE_SIZE;
+		}
+		return new JSONResponse([
+			'notes' => array_map(fn (Note $note): array => $this->serialize($note), $notes),
+			'nextOffset' => $next,
+		]);
 	}
 
 	/**
 	 * @param list<mixed> $categories
 	 */
 	#[NoAdminRequired]
+	#[UserRateLimit(limit: 30, period: 60)]
 	public function create(
 		string $title,
 		string $content = '',
@@ -135,6 +150,8 @@ final class NoteController extends Controller {
 			);
 
 			return new JSONResponse(['note' => $this->serialize($note)], 201);
+		} catch (RevisionConflict) {
+			return $this->conflict();
 		} catch (ValidationException $exception) {
 			return $this->error($exception->getMessage(), 422, $exception->getField());
 		}
@@ -144,6 +161,7 @@ final class NoteController extends Controller {
 	 * @param list<mixed> $categories
 	 */
 	#[NoAdminRequired]
+	#[UserRateLimit(limit: 60, period: 60)]
 	public function update(
 		int $id,
 		string $title,
@@ -179,6 +197,8 @@ final class NoteController extends Controller {
 			);
 
 			return new JSONResponse(['note' => $this->serialize($note)]);
+		} catch (RevisionConflict) {
+			return $this->conflict();
 		} catch (ValidationException $exception) {
 			return $this->error($exception->getMessage(), 422, $exception->getField());
 		} catch (NoteNotFoundException $exception) {
@@ -229,11 +249,15 @@ final class NoteController extends Controller {
 		$data['imageUrl'] = $note->getImageName() !== null
 			? $this->urlGenerator->linkToRoute(
 				'schwarzes_brett.image.show',
-				['id' => $note->getId(), 'v' => $note->getUpdatedAt()],
+				['id' => $note->getId(), 'v' => $note->getRevision()],
 			)
 			: null;
 
 		return $data;
+	}
+
+	private function conflict(): JSONResponse {
+		return $this->error('Reload the board and review the current note before retrying.', 409);
 	}
 
 	private function isAdmin(): bool {

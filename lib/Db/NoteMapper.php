@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace OCA\SchwarzesBrett\Db;
 
+use OCA\SchwarzesBrett\Service\RevisionConflict;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Db\MultipleObjectsReturnedException;
 use OCP\AppFramework\Db\QBMapper;
@@ -16,6 +17,8 @@ use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
 
 final class NoteMapper extends QBMapper {
+	public const PAGE_SIZE = 100;
+
 	public function __construct(IDBConnection $db) {
 		parent::__construct($db, 'sb_notes', Note::class);
 	}
@@ -31,6 +34,52 @@ final class NoteMapper extends QBMapper {
 			->where($query->expr()->eq('id', $query->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
 
 		return $this->findEntity($query);
+	}
+
+	/** Claim the exact revision before writing any changed fields. */
+	public function saveRevision(Note $note): Note {
+		$revision = $note->getRevision();
+		$q = $this->db->getQueryBuilder();
+		$q->update($this->getTableName())
+			->set('revision', $q->createNamedParameter($revision + 1, IQueryBuilder::PARAM_INT))
+			->where($q->expr()->eq('id', $q->createNamedParameter($note->getId(), IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('revision', $q->createNamedParameter($revision, IQueryBuilder::PARAM_INT)));
+		$this->db->beginTransaction();
+		try {
+			if ($q->executeStatement() !== 1) {
+				throw new RevisionConflict();
+			}
+			$this->update($note);
+			$this->db->commit();
+		} catch (\Throwable $e) {
+			$this->db->rollBack();
+			throw $e;
+		}
+		$note->setRevision($revision + 1);
+		$note->resetUpdatedFields();
+		return $note;
+	}
+
+	public function countOwned(string $userId, bool $imagesOnly): int {
+		$q = $this->db->getQueryBuilder();
+		$q->select($q->func()->count('*'))->from($this->getTableName())
+			->where($q->expr()->eq('user_id', $q->createNamedParameter($userId)));
+		if ($imagesOnly) {
+			$q->andWhere($q->expr()->isNotNull('image_name'));
+		}
+		$result = $q->executeQuery();
+		$count = (int)$result->fetchOne();
+		$result->closeCursor();
+		return $count;
+	}
+
+	/** @return list<Note> */
+	public function ownedBatch(string $userId): array {
+		$q = $this->db->getQueryBuilder();
+		$q->select('*')->from($this->getTableName())
+			->where($q->expr()->eq('user_id', $q->createNamedParameter($userId)))
+			->setMaxResults(self::PAGE_SIZE);
+		return $this->findEntities($q);
 	}
 
 	/**
@@ -53,10 +102,12 @@ final class NoteMapper extends QBMapper {
 	 *
 	 * @return list<Note>
 	 */
-	public function findAll(string $userId, bool $isAdmin, bool $isModerator): array {
+	public function findAll(string $userId, bool $isAdmin, bool $isModerator, int $offset): array {
 		$query = $this->db->getQueryBuilder();
 		$query->select('*')
-			->from($this->getTableName());
+			->from($this->getTableName())
+			->setFirstResult(max(0, $offset))
+			->setMaxResults(self::PAGE_SIZE + 1);
 
 		if ($isAdmin) {
 			$this->orderByLastChange($query);
@@ -187,6 +238,7 @@ final class NoteMapper extends QBMapper {
 	public function approveAllPending(): void {
 		$query = $this->db->getQueryBuilder();
 		$query->update($this->getTableName())
+			->set('revision', $query->createFunction('revision + 1'))
 			->set(
 				'is_approved',
 				$query->createNamedParameter(true, IQueryBuilder::PARAM_BOOL),

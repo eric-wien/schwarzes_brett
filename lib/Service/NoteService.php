@@ -9,17 +9,23 @@ declare(strict_types=1);
 
 namespace OCA\SchwarzesBrett\Service;
 
+use OCA\SchwarzesBrett\AppInfo\Application;
 use OCA\SchwarzesBrett\Db\Note;
 use OCA\SchwarzesBrett\Db\NoteMapper;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Db\MultipleObjectsReturnedException;
+use OCP\IConfig;
 use OCP\IL10N;
+use OCP\Lock\ILockingProvider;
+use OCP\Lock\LockedException;
 
 final class NoteService {
 	private const MAX_CATEGORIES = 12;
 
 	public function __construct(
 		private readonly NoteMapper $mapper,
+		private readonly IConfig $config,
+		private readonly ILockingProvider $locks,
 		private readonly IL10N $l10n,
 		private readonly ModerationService $moderationService,
 	) {
@@ -28,11 +34,12 @@ final class NoteService {
 	/**
 	 * @return list<Note>
 	 */
-	public function findAll(string $userId): array {
+	public function findAll(string $userId, int $offset): array {
 		return $this->mapper->findAll(
 			$userId,
 			$this->moderationService->isAdmin($userId),
 			$this->moderationService->isModerator($userId),
+			$offset,
 		);
 	}
 
@@ -88,11 +95,35 @@ final class NoteService {
 		$note = new Note();
 		$note->setUserId($userId);
 		$this->applyValues($note, $values);
-		$note->setIsApproved($isDraft || !$this->moderationService->isEnabled());
+		$this->applyModeration($note);
 		$note->setCreatedAt($now);
 		$note->setUpdatedAt($now);
 
-		return $this->mapper->insert($note);
+		return $this->withinQuota($note, false);
+	}
+
+	/** Serialize the count and write per owner, including admin uploads. */
+	private function withinQuota(Note $note, bool $image): Note {
+		$key = $image ? 'max_images_per_user' : 'max_notes_per_user';
+		$default = $image ? '100' : '1000';
+		$limit = (int)$this->config->getAppValue(Application::APP_ID, $key, $default);
+		$owner = $note->getUserId();
+		$lock = Application::APP_ID . '/quota/' . hash('sha256', $owner);
+		try {
+			$this->locks->acquireLock($lock, ILockingProvider::LOCK_EXCLUSIVE);
+		} catch (LockedException) {
+			throw new RevisionConflict();
+		}
+		try {
+			if ($this->mapper->countOwned($owner, $image) >= $limit) {
+				throw new ValidationException($image
+					? $this->l10n->t('Image quota reached.')
+					: $this->l10n->t('Note quota reached.'));
+			}
+			return $image ? $this->mapper->saveRevision($note) : $this->mapper->insert($note);
+		} finally {
+			$this->locks->releaseLock($lock, ILockingProvider::LOCK_EXCLUSIVE);
+		}
 	}
 
 	/**
@@ -145,14 +176,14 @@ final class NoteService {
 		}
 		// Publishing new or changed content goes back through moderation. Drafts
 		// remain outside that workflow until their author submits them.
-		$note->setIsApproved($isDraft || !$this->moderationService->isEnabled());
+		$this->applyModeration($note);
 		// An edit re-posts the note: it returns to the top of the board and the
 		// date it shows is the date of that edit, so both stamps move together.
 		$now = time();
 		$note->setCreatedAt($now);
 		$note->setUpdatedAt($now);
 
-		return $this->mapper->update($note);
+		return $this->mapper->saveRevision($note);
 	}
 
 	public function delete(int $id, string $userId, bool $isAdmin): Note {
@@ -176,7 +207,7 @@ final class NoteService {
 			// Restoring is a new posting moment, just like editing or approval.
 			$note->setCreatedAt($now);
 			$note->setUpdatedAt($now);
-			$note = $this->mapper->update($note);
+			$note = $this->mapper->saveRevision($note);
 		}
 
 		return $note;
@@ -189,13 +220,13 @@ final class NoteService {
 		if (!$note->getIsArchived()) {
 			$note->setIsArchived(true);
 			$note->setUpdatedAt(time());
-			$note = $this->mapper->update($note);
+			$note = $this->mapper->saveRevision($note);
 		}
 
 		return $note;
 	}
 
-	public function approve(int $id, string $userId): Note {
+	public function approve(int $id, string $userId, ?int $revision): Note {
 		$note = $this->find($id);
 		$this->assertCanRead($note, $userId);
 		if (!$this->moderationService->canModerate($userId)) {
@@ -208,13 +239,16 @@ final class NoteService {
 			throw new ValidationException($this->l10n->t('Archived notes cannot be approved.'));
 		}
 
+		if ($revision !== $note->getRevision()) {
+			throw new RevisionConflict();
+		}
 		if (!$note->getIsApproved()) {
 			$note->setIsApproved(true);
 			// Approval is the moment the note reaches the board.
 			$now = time();
 			$note->setCreatedAt($now);
 			$note->setUpdatedAt($now);
-			$note = $this->mapper->update($note);
+			$note = $this->mapper->saveRevision($note);
 		}
 
 		return $note;
@@ -224,24 +258,25 @@ final class NoteService {
 		$this->mapper->approveAllPending();
 	}
 
-	public function saveImageMetadata(
-		Note $note,
-		string $imageName,
-		string $imageMime,
-	): Note {
-		$note->setImageName($imageName);
-		$note->setImageMime($imageMime);
-		$note->setUpdatedAt(time());
-
-		return $this->mapper->update($note);
+	private function applyModeration(Note $note): void {
+		$note->setIsApproved($note->getIsDraft() || !$this->moderationService->isEnabled());
 	}
 
-	public function clearImageMetadata(Note $note): Note {
-		$note->setImageName(null);
-		$note->setImageMime(null);
+	public function saveImageMetadata(
+		Note $note,
+		?string $imageName,
+		?string $imageMime,
+	): Note {
+		$adding = $note->getImageName() === null;
+		if ($adding && $imageName === null) {
+			return $note;
+		}
+		$note->setImageName($imageName);
+		$note->setImageMime($imageMime);
+		$this->applyModeration($note);
 		$note->setUpdatedAt(time());
 
-		return $this->mapper->update($note);
+		return $adding ? $this->withinQuota($note, true) : $this->mapper->saveRevision($note);
 	}
 
 	/**
